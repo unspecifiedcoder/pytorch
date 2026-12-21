@@ -778,6 +778,45 @@ class DistTensorOpsTest(DTensorContinuousTestBase):
         self.assertTrue(dist_tensor_1.is_same_size(dist_tensor_3))
         self.assertFalse(input_tensor_2.is_same_size(dist_tensor_3))
 
+    @parametrize("two_axes", [False, True])
+    def test_equal_disjoint_submeshes(self, two_axes):
+        if self.is_local_tensor_enabled:
+            self.skipTest("requires distinct submeshes on separate ranks")
+
+        if two_axes:
+            mesh = init_device_mesh(
+                self.device_type, (2, 1, 2), mesh_dim_names=("dp", "cp", "tp")
+            )["cp", "tp"]
+            placements = [Shard(0), Shard(0)]
+        else:
+            mesh = init_device_mesh(
+                self.device_type, (2, 2), mesh_dim_names=("dp", "tp")
+            )["tp"]
+            placements = [Shard(0)]
+
+        local_tensor = torch.ones(4, device=self.device_type)
+        dt = DTensor.from_local(local_tensor, mesh, placements)
+        results = []
+        for unequal_rank in (1, 3):
+            other = DTensor.from_local(
+                local_tensor + (self.rank == unequal_rank), mesh, placements
+            )
+            results.append(torch.equal(dt, other))
+
+        gathered = [None] * self.world_size
+        torch.distributed.all_gather_object(gathered, results)
+        self.assertEqual(gathered, [[False, True]] * 2 + [[True, False]] * 2)
+
+    def test_equal_standalone_subset(self):
+        if self.is_local_tensor_enabled:
+            self.skipTest("requires participating and non-participating ranks")
+
+        mesh = DeviceMesh(self.device_type, [0, 2])
+        local_tensor = torch.ones(4, device=self.device_type)
+        dt = DTensor.from_local(local_tensor, mesh, [Shard(0)])
+        other = DTensor.from_local(local_tensor + (self.rank == 2), mesh, [Shard(0)])
+        self.assertFalse(torch.equal(dt, other))
+
     def test_is_pinned(self):
         device_mesh = self.build_device_mesh()
         shard_spec = [Shard(0)]

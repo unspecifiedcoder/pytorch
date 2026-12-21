@@ -572,7 +572,15 @@ class OpDispatcher:
                     int(local_results) if local_results is not None else 1,
                     device=compute_mesh.device_type,
                 )
-                dist.all_reduce(r, op=dist.ReduceOp.MIN)
+                # Slices of a world-spanning mesh have independent subgroups.
+                # Keep the world reduction for standalone subsets, where ranks
+                # outside the mesh must receive the same boolean result.
+                root_mesh = compute_mesh._get_root_mesh()
+                if compute_mesh.size() < root_mesh.size() == dist.get_world_size():
+                    for group in compute_mesh.get_all_groups():
+                        dist.all_reduce(r, op=dist.ReduceOp.MIN, group=group)
+                else:
+                    dist.all_reduce(r, op=dist.ReduceOp.MIN)
                 local_results = bool(r.item())
 
         if is_inplace_op:
